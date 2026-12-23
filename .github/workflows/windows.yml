@@ -1,6 +1,6 @@
 # Fork para Windows (Laragon): sigue las versiones estables de authorizerdev/authorizer, las mezcla en la rama "authorizer-windows"
 # (rama principal del fork, con los cambios propios), compila authorizer.exe para Windows y lo publica en Releases
-# como <version>-laragon.<n>. Laragon lo instala con el manifiesto authorizer.json del bucket "laragon".
+# como <version>-windows.<n>. Laragon lo instala con el manifiesto authorizer.json del bucket "laragon".
 #
 # - main: espejo del original (nunca se toca a mano).
 # - authorizer-windows: main de la ultima version estable + cambios propios. Solo este archivo vive aqui y no en el original.
@@ -8,21 +8,21 @@
 #
 # Secreto ACTIONS_DEPLOY_KEY: clave privada de una deploy key con escritura. El GITHUB_TOKEN no puede subir commits
 # que cambian .github/workflows/ (los del original lo hacen a menudo), una deploy key si.
-name: laragon
+name: windows
 
 on:
   schedule:
     - cron: '0 7 * * *'          # una vez al dia
   push:
     branches: [authorizer-windows]  # cambios propios: nueva compilacion
-  workflow_dispatch:             # a mano (pestana Actions > laragon > Run workflow)
+  workflow_dispatch:             # a mano (pestana Actions > windows > Run workflow)
 
 permissions:
   contents: write
   issues: write
 
 concurrency:
-  group: laragon                 # nunca dos a la vez (el push a authorizer-windows de la propia Action espera a que termine esta)
+  group: windows                 # nunca dos a la vez (el push a authorizer-windows de la propia Action espera a que termine esta)
   cancel-in-progress: false
 
 jobs:
@@ -50,7 +50,7 @@ jobs:
           git push --quiet --force origin refs/remotes/upstream/main:refs/heads/main
           git push --quiet origin --tags
 
-          # Ultima estable: X.Y.Z sin sufijo (fuera rc, beta y las -laragon propias)
+          # Ultima estable: X.Y.Z sin sufijo (fuera rc, beta y las -windows propias)
           v=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' | grep -vE -- '-' | sort -V | tail -1)
           echo "Ultima version estable del original: $v"
 
@@ -65,12 +65,12 @@ jobs:
           git push --quiet origin authorizer-windows
 
           # Si este commit ya tiene su compilacion publicada, no hay nada que hacer
-          if git tag --points-at HEAD | grep -qE -- '-laragon\.[0-9]+$'; then
-            echo "Ya publicado: $(git tag --points-at HEAD | grep -E -- '-laragon\.')"
+          if git tag --points-at HEAD | grep -qE -- '-windows\.[0-9]+$'; then
+            echo "Ya publicado: $(git tag --points-at HEAD | grep -E -- '-windows\.')"
             exit 0
           fi
-          n=$(git tag -l "$v-laragon.*" | sed "s/^$v-laragon\.//" | sort -n | tail -1)
-          echo "tag=$v-laragon.$(( ${n:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+          n=$(git tag -l "$v-windows.*" | sed "s/^$v-windows\.//" | sort -n | tail -1)
+          echo "tag=$v-windows.$(( ${n:-0} + 1 ))" >> "$GITHUB_OUTPUT"
 
   build:
     needs: sync
@@ -108,10 +108,10 @@ jobs:
           cp -r web/app/build web/app/favicon_io pkg/web/app/
           cp -r web/dashboard/build web/dashboard/favicon_io pkg/web/dashboard/
           cp LICENSE NOTICE pkg/
-          (cd pkg && zip -qr "../authorizer-$TAG-windows-amd64.zip" .)
+          (cd pkg && zip -qr "../authorizer-$TAG-amd64.zip" .)
 
       - name: Publicar el Release
         run: |
-          gh release create "$TAG" "authorizer-$TAG-windows-amd64.zip" \
+          gh release create "$TAG" "authorizer-$TAG-amd64.zip" \
             --target "$(git rev-parse HEAD)" --title "$TAG" \
-            --notes "Compilacion para Windows (Laragon). Base: authorizerdev/authorizer ${TAG%-laragon.*}."
+            --notes "Compilacion para Windows (Laragon). Base: authorizerdev/authorizer ${TAG%-windows.*}."
