@@ -1,0 +1,117 @@
+# Fork para Windows (Laragon): sigue las versiones estables de authorizerdev/authorizer, las mezcla en la rama "authorizer-windows"
+# (rama principal del fork, con los cambios propios), compila authorizer.exe para Windows y lo publica en Releases
+# como <version>-laragon.<n>. Laragon lo instala con el manifiesto authorizer.json del bucket "laragon".
+#
+# - main: espejo del original (nunca se toca a mano).
+# - authorizer-windows: main de la ultima version estable + cambios propios. Solo este archivo vive aqui y no en el original.
+# - Si la mezcla choca, abre un issue (una vez) y no publica nada: se sigue usando la version anterior.
+#
+# Secreto ACTIONS_DEPLOY_KEY: clave privada de una deploy key con escritura. El GITHUB_TOKEN no puede subir commits
+# que cambian .github/workflows/ (los del original lo hacen a menudo), una deploy key si.
+name: laragon
+
+on:
+  schedule:
+    - cron: '0 7 * * *'          # una vez al dia
+  push:
+    branches: [authorizer-windows]  # cambios propios: nueva compilacion
+  workflow_dispatch:             # a mano (pestana Actions > laragon > Run workflow)
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: laragon                 # nunca dos a la vez (el push a authorizer-windows de la propia Action espera a que termine esta)
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.merge.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: authorizer-windows
+          fetch-depth: 0
+          ssh-key: ${{ secrets.ACTIONS_DEPLOY_KEY }}
+
+      - name: Traer el original, actualizar el espejo y mezclar la ultima version estable
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/authorizerdev/authorizer.git
+          git fetch --quiet upstream --tags
+          git push --quiet --force origin refs/remotes/upstream/main:refs/heads/main
+          git push --quiet origin --tags
+
+          # Ultima estable: X.Y.Z sin sufijo (fuera rc, beta y las -laragon propias)
+          v=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' | grep -vE -- '-' | sort -V | tail -1)
+          echo "Ultima version estable del original: $v"
+
+          if ! git merge --no-edit "$v"; then
+            git merge --abort
+            title="Conflicto al mezclar $v en authorizer-windows"
+            if [ -z "$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[].number')" ]; then
+              gh issue create --title "$title" --body "La Action no pudo mezclar la version $v del original con los cambios de la rama authorizer-windows. No se publico nada: Laragon sigue con la version anterior. Resolver en local: git fetch upstream --tags; git merge $v; arreglar los conflictos; git push origin authorizer-windows."
+            fi
+            exit 1
+          fi
+          git push --quiet origin authorizer-windows
+
+          # Si este commit ya tiene su compilacion publicada, no hay nada que hacer
+          if git tag --points-at HEAD | grep -qE -- '-laragon\.[0-9]+$'; then
+            echo "Ya publicado: $(git tag --points-at HEAD | grep -E -- '-laragon\.')"
+            exit 0
+          fi
+          n=$(git tag -l "$v-laragon.*" | sed "s/^$v-laragon\.//" | sort -n | tail -1)
+          echo "tag=$v-laragon.$(( ${n:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.sync.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: authorizer-windows
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pantallas de login y panel (web/app, web/dashboard)
+        run: make build-app build-dashboard
+
+      - name: Compilar authorizer.exe y empaquetar con web/
+        run: |
+          set -euo pipefail
+          # SQLite es Go puro (modernc.org/sqlite): sin cgo, compila para Windows desde Linux
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -tags netgo \
+            -ldflags "-w -X github.com/authorizerdev/authorizer/internal/constants.VERSION=$TAG" \
+            -o pkg/authorizer.exe .
+          # El servidor lee estas carpetas relativas a su directorio de trabajo
+          mkdir -p pkg/web/app pkg/web/dashboard
+          cp -r web/templates pkg/web/
+          cp -r web/app/build web/app/favicon_io pkg/web/app/
+          cp -r web/dashboard/build web/dashboard/favicon_io pkg/web/dashboard/
+          cp LICENSE NOTICE pkg/
+          (cd pkg && zip -qr "../authorizer-$TAG-windows-amd64.zip" .)
+
+      - name: Publicar el Release
+        run: |
+          gh release create "$TAG" "authorizer-$TAG-windows-amd64.zip" \
+            --target "$(git rev-parse HEAD)" --title "$TAG" \
+            --notes "Compilacion para Windows (Laragon). Base: authorizerdev/authorizer ${TAG%-laragon.*}."
